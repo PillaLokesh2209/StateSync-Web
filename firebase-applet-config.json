@@ -1,0 +1,12 @@
+{
+  "projectId": "statesync-web",
+  "appId": "1:868332307299:web:555ca3edd2e6b650abc956",
+  "apiKey": "AIzaSyD1ZNHDIyhNh5j02-60kfln_YJOXMPXA8E",
+  "authDomain": "statesync-web.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-statesyncweb-fe9bf0f5-8c67-4078-851f-22d23ab3e114",
+  "storageBucket": "statesync-web.firebasestorage.app",
+  "messagingSenderId": "868332307299",
+  "measurementId": "",
+  "oAuthClientId": "868332307299-q5m5lcknrn5df8fgd5dchhb0e04etcl8.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}

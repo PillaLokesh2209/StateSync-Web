@@ -1,0 +1,185 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStage(stage) {
+      return stage is string && stage in ['Planning', 'In Progress', 'Completed'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTasksList(tasks) {
+      return tasks is list
+        && tasks.size() <= 100
+        && (
+          tasks.size() == 0 || (
+            tasks[0] is map
+            && tasks[0].keys().hasAll(['id', 'text', 'completed', 'createdAt'])
+            && tasks[0].keys().hasOnly(['id', 'text', 'completed', 'createdAt'])
+            && tasks[0].id is string && tasks[0].id.size() >= 1 && tasks[0].id.size() <= 128
+            && tasks[0].text is string && tasks[0].text.size() >= 1 && tasks[0].text.size() <= 500
+            && tasks[0].completed is bool
+            && tasks[0].createdAt is string && tasks[0].createdAt.size() <= 64
+          )
+        );
+    }
+
+    function isValidWorkspace(data, userId, workspaceId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'content', 'stage', 'tasks', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'content', 'stage', 'tasks', 'lastCursorPosition', 'createdAt', 'updatedAt'])
+        && data.id == workspaceId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 200000
+        && isValidStage(data.stage)
+        && isValidTasksList(data.tasks)
+        && (!('lastCursorPosition' in data.keys()) || (data.lastCursorPosition is number && data.lastCursorPosition >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityEvent(data, userId, activityId) {
+      return data.keys().hasAll(['id', 'userId', 'workspaceId', 'workspaceTitle', 'type', 'stage', 'description', 'timestamp'])
+        && data.keys().hasOnly(['id', 'userId', 'workspaceId', 'workspaceTitle', 'type', 'stage', 'description', 'offlineSaved', 'timestamp'])
+        && data.id == activityId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidId(data.workspaceId)
+        && data.workspaceTitle is string && data.workspaceTitle.size() >= 1 && data.workspaceTitle.size() <= 200
+        && data.type is string && data.type in ['created', 'saved', 'recovered', 'stage_changed', 'completed']
+        && isValidStage(data.stage)
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 500
+        && (!('offlineSaved' in data.keys()) || data.offlineSaved is bool)
+        && data.timestamp is timestamp;
+    }
+
+    function isValidSessionPointer(data, userId) {
+      return data.keys().hasAll(['userId', 'page', 'activeWorkspaceId', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'page', 'activeWorkspaceId', 'updatedAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.page is string && data.page in ['dashboard', 'editor', 'recovery', 'activity']
+        && data.activeWorkspaceId is string && data.activeWorkspaceId.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    // Private User Profile
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'updatedAt']);
+      allow delete: if false;
+
+      // User Workspaces subcollection
+      match /workspaces/{workspaceId} {
+        allow get: if isValidId(userId) && isValidId(workspaceId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(workspaceId)
+          && isOwner(userId)
+          && isValidWorkspace(incoming(), userId, workspaceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(workspaceId)
+          && isOwner(userId)
+          && isValidWorkspace(incoming(), userId, workspaceId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'tasks', 'lastCursorPosition', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'stage', 'tasks', 'lastCursorPosition', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(workspaceId) && isOwner(userId);
+      }
+
+      // User Activity History subcollection
+      match /activities/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(activityId)
+          && isOwner(userId)
+          && isValidActivityEvent(incoming(), userId, activityId)
+          && incoming().timestamp == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Cross-device Session Recovery Pointer
+      match /meta/{docId} {
+        allow get: if isValidId(userId) && docId == 'session' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && docId == 'session'
+          && isOwner(userId)
+          && isValidSessionPointer(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && docId == 'session'
+          && isOwner(userId)
+          && isValidSessionPointer(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['page', 'activeWorkspaceId', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+  }
+}
